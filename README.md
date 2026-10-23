@@ -27,9 +27,10 @@ Loader 的 `type` 跟 ComfyUI 的 CLIPLoader 同名。每一種都用下面〈�
 | Ideogram 4 | `ideogram4` | ✅ 13 層 | ✅ 8B 大師 LoRA | 未驗 | — | 自我檢查（各讀法互相吻合，誤差 1e-7）＋出圖；官方 prompt 是 JSON，這裡送一般文字 |
 | Boogu-Image Turbo | `boogu` | ✅ 最後層＋norm | ✅ 8B 大師 LoRA | 未驗 | — | 同上；排版字最穩 |
 | JoyAI-Image-Edit Plus | `joyimage` | ✅ 最後層 | ✅ 8B 大師 LoRA | ❌ 未支援（參考圖前處理跟 mtmd 不同） | — | 出圖（文生圖） |
+| MOSS-Image（SFT、Turbo） | `moss_image`（`auto` 也認得） | ✅ 最後層＋norm（Qwen3.5-9B） | ✅ 不掛 LoRA（heretic 9B 本身擴寫；大師 LoRA 未練） | 未做（社群改圖 LoRA 走 DiT，TE 不變） | — | 引擎對 ComfyUI 原生 TE cos 0.9999＋六種 TE 同題出圖 |
 | FLUX.3 Klein | `lumina2`（只擴寫） | —（用 ComfyUI 原生 `CLIPLoader` type `flux3`） | ✅ 4B 大師 LoRA（**沒針對這顆 4B 再訓練**） | 未做 | ✅ DFlash2（**沒針對這顆 4B 再訓練**） | 出圖（範例 29 題＋畫家 15 張卡、海報 11 張卡）；擴寫 129 篇沒有繞圈 |
 
-`type=auto` 只在 GGUF 本身決定得了時有用：Qwen3-VL-8B 預設走 `qwen_image`，Qwen3-4B 要自己選 `lumina2` 或 `flux2`，`ideogram4`／`boogu`／`joyimage` 一律要手選。8B 目前沒有草稿頭（DFlash2 訓練中），擴寫照一般方式跑。
+`type=auto` 只在 GGUF 本身決定得了時有用：Qwen3-VL-8B 預設走 `qwen_image`，Qwen3-4B 要自己選 `lumina2` 或 `flux2`，`ideogram4`／`boogu`／`joyimage` 一律要手選。Qwen3.5-9B GGUF 只有 MOSS-Image 用，`auto` 會自己選 `moss_image`。8B 目前沒有草稿頭（DFlash2 訓練中），擴寫照一般方式跑。
 
 ### 下載（範例用的檔）
 
@@ -42,6 +43,7 @@ Loader 的 `type` 跟 ComfyUI 的 CLIPLoader 同名。每一種都用下面〈�
 | Ideogram 4 | [Ideogram-4-Text-Encoder-Heretic-DHQ-GGUF](https://huggingface.co/pottokao/Ideogram-4-Text-Encoder-Heretic-DHQ-GGUF) `Q4_K_M` | 同 QI2.1 | — | [Comfy-Org/Ideogram-4](https://huggingface.co/Comfy-Org/Ideogram-4) `ideogram4_nvfp4_mixed`＋`ideogram4_unconditional_nvfp4_mixed`（非商用授權） |
 | Boogu-Image Turbo | [Boogu-Text-Encoder-Heretic-DHQ-GGUF](https://huggingface.co/pottokao/Boogu-Text-Encoder-Heretic-DHQ-GGUF) `Q4_K_M` | 同 QI2.1 | — | [Comfy-Org/Boogu-Image](https://huggingface.co/Comfy-Org/Boogu-Image) `boogu_image_turbo_hotfix_nvfp4` |
 | FLUX.3 Klein | [FLUX.3-Klein-Text-Encoder-Heretic-DHQ-GGUF](https://huggingface.co/pottokao/FLUX.3-Klein-Text-Encoder-Heretic-DHQ-GGUF) `flux3-klein-te-heretic-dhq-Q4_K_M.gguf`（擴寫）＋同 repo `flux3-klein-te-heretic-bf16.safetensors`（編碼，原生 `CLIPLoader`） | [4B 大師 v4.1](https://huggingface.co/pottokao/zeng-v6_master-pe_lora_v4.1-r32-ep2_20260928) `ck1212-qwen3vl-f16`（同一份權重，只改檔頭） | [V6-DFlash2-b16](https://huggingface.co/pottokao/Z-Image-Engineer-V6-DFlash2-b16) `vocab16k-Q4_K_M` | [black-forest-labs/flux-3-image-klein](https://huggingface.co/black-forest-labs/flux-3-image-klein) NVFP4 |
+| MOSS-Image | [MOSS-Image-Text-Encoder-Heretic-DHQ-GGUF](https://huggingface.co/pottokao/MOSS-Image-Text-Encoder-Heretic-DHQ-GGUF) `moss-te-heretic-dhq-K-5.8G`（8 GB 卡）；BF16 原檔 [MOSS-Image-Text-Encoder-Heretic](https://huggingface.co/pottokao/MOSS-Image-Text-Encoder-Heretic) | — | — | [Comfy-Org/MOSS-Image](https://huggingface.co/Comfy-Org/MOSS-Image) `moss_image_sft_int8_convrot`＋`flux2-vae_small`；快版 [toxicdog/MOSS-Image-SFT-Turbo-INT8-ConvRot](https://huggingface.co/toxicdog/MOSS-Image-SFT-Turbo-INT8-ConvRot)（8 步 cfg 1） |
 | JoyAI-Image-Edit Plus | 自壓標準 `Q4_K_M`（未上傳；原檔 [jdopensource/JoyAI-Image-Edit](https://huggingface.co/jdopensource/JoyAI-Image-Edit) `JoyAI-Image-Und/`） | 同 QI2.1 | — | 社群 [aha2023/JoyAI-Image-Edit-ComfyUI-NVfp4](https://huggingface.co/aha2023/JoyAI-Image-Edit-ComfyUI-NVfp4) `joyai_image_edit_plus_nvfp4`（Comfy-Org 只有 bf16／int8） |
 
 擴寫 LoRA 只給大師精選（Master Style Essentials）的 system prompt＋風格卡用；DHQ 是依各 DiT 的 TE 敏感度分配位元的量化（見 [`docs/DHQUANT.md`](docs/DHQUANT.md)）。
