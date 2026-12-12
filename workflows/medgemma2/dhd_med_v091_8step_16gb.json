@@ -468,7 +468,7 @@
  "groups": [],
  "config": {},
  "extra": {
-  "dhd_med": "DHD-Med v0.91, 8 steps, 768x768, one 16 GB GPU (MedGemma 2 26B PolyStrata TE resident + fp8 DiT)"
+  "dhd_med": "DHD-MedImage v0.91, 8 steps, 768x768, one 16 GB GPU (MedGemma 2 26B PolyStrata TE resident + fp8 DiT)"
  },
  "version": 0.4
 }

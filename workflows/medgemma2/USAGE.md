@@ -1,7 +1,7 @@
-# DHD-Med v0.91 — ComfyUI workflow (one 16 GB GPU)
+# DHD-MedImage v0.91 — ComfyUI workflow (one 16 GB GPU)
 
 1. Install the node [ComfyUI-DualHead-Dragon](https://github.com/pottokao-dotcom/ComfyUI-DualHead-Dragon) (branch `med-v091`) into `custom_nodes/`, then build the text-encoder tools once from the node folder: `bash tools/poly_serve/install_polystrata.sh` (downloads and patches PolyStrata, builds `poly_hidden_dump`, the resident server and `poly_tok`; details in `docs/MEDGEMMA2.md`).
-2. Put files (DiT and entry layer from [Dual-Head-Dragon-Med](https://huggingface.co/pottokao/Dual-Head-Dragon-Med); the MedGemma 2 GGUF you obtain yourself under Google's terms): `models/diffusion_models/dhd_med_v091_8step_mxfp8.safetensors`, `models/vae/ae.safetensors` (FLUX/Z-Image VAE), `models/text_encoders/medgemma-2-26B-A4B-it-UD-Q4_K_XL.gguf` and `models/text_encoders/medgemma2_proccoral_fullmed_v2.pt`.
+2. Put files (DiT and entry layer from [DHD-MedImage](https://huggingface.co/pottokao/DHD-MedImage); the MedGemma 2 GGUF you obtain yourself under Google's terms): `models/diffusion_models/dhd_med_v091_8step_mxfp8.safetensors`, `models/vae/ae.safetensors` (FLUX/Z-Image VAE), `models/text_encoders/medgemma-2-26B-A4B-it-UD-Q4_K_XL.gguf` and `models/text_encoders/medgemma2_proccoral_fullmed_v2.pt`.
 3. Load `dhd_med_v091_8step_16gb.json` (UI) or post `dhd_med_v091_8step_16gb_api.json` to `/prompt`.
 4. Graph: UNETLoader → **DHD Med Model Patch** (skips the DiT's cap_embedder; required) → ModelSamplingAuraFlow shift 3 → KSampler (8 steps, cfg 1.0, res_multistep, simple) ← **Dual-Head Strata / PolyStrata Encode** (engine polystrata_gemma4, layers 2,23); negative = ConditioningZeroOut; EmptySD3LatentImage 768×768; VAEDecode.
 5. Write the prompt as a full English radiology-style description (the v0.91 captions; no quotation marks). The PE (prompt expansion) step is not part of this workflow.

@@ -12,7 +12,7 @@ Z-Image 和 FLUX.2 klein 4B 則用一顆 Qwen3-4B GGUF（例如 Z-Image-Engineer
 
 > 狀態：**開發中**。TE 這一頭和改寫的流程都已經通了；PE 的品質要靠之後訓練的 LoRA（見〈待辦〉）。
 
-> **DHD-Med v0.91（醫學影像，`med-v091` 分支）**：MedGemma 2 26B 經 PolyStrata 當 TE（`DualHeadStrataEncode` 節點、常駐伺服器、一行安裝腳本），說明見 [`docs/MEDGEMMA2.md`](docs/MEDGEMMA2.md)，工作流在 [`workflows/medgemma2/`](workflows/medgemma2/)。權重：https://huggingface.co/pottokao/Dual-Head-Dragon-Med ；發佈說明與文件：https://github.com/pottokao-dotcom/Dual-Head-Dragon-Med
+> **DHD-MedImage v0.91（醫學影像，`med-v091` 分支）**：MedGemma 2 26B 經 PolyStrata 當 TE（`DualHeadStrataEncode` 節點、常駐伺服器、一行安裝腳本），說明見 [`docs/MEDGEMMA2.md`](docs/MEDGEMMA2.md)，工作流在 [`workflows/medgemma2/`](workflows/medgemma2/)。權重：https://huggingface.co/pottokao/DHD-MedImage ；發佈說明與文件：https://github.com/pottokao-dotcom/DHD-MedImage
 
 ## 支援的 DiT（擴寫＋編碼）
 

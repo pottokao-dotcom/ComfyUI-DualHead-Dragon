@@ -1,8 +1,8 @@
-# DHD-Med: MedGemma 2 26B text encoder through PolyStrata (`DualHeadStrataEncode`)
+# DHD-MedImage: MedGemma 2 26B text encoder through PolyStrata (`DualHeadStrataEncode`)
 
 - Node (this repository): https://github.com/pottokao-dotcom/ComfyUI-DualHead-Dragon (branch `med-v091`)
-- Weights (8-step DiT, entry / projection layer): https://huggingface.co/pottokao/Dual-Head-Dragon-Med
-- Release notes, documentation and workflows: https://github.com/pottokao-dotcom/Dual-Head-Dragon-Med
+- Weights (8-step DiT, entry / projection layer): https://huggingface.co/pottokao/DHD-MedImage
+- Release notes, documentation and workflows: https://github.com/pottokao-dotcom/DHD-MedImage
 
 ## Quick install
 
@@ -25,13 +25,13 @@
    | file | folder |
    |---|---|
    | `medgemma-2-26B-A4B-it-UD-Q4_K_XL.gguf` (text model, 17.0 GB; obtain it under Google's MedGemma terms) | `models/text_encoders/` |
-   | `medgemma2_proccoral_fullmed_v2.pt` (projection / entry layer, from [Dual-Head-Dragon-Med](https://huggingface.co/pottokao/Dual-Head-Dragon-Med)) | `models/text_encoders/` |
-   | `dhd_med_v091_8step_mxfp8.safetensors` (8-step DiT, mxfp8, from [Dual-Head-Dragon-Med](https://huggingface.co/pottokao/Dual-Head-Dragon-Med)) | `models/diffusion_models/` |
+   | `medgemma2_proccoral_fullmed_v2.pt` (projection / entry layer, from [DHD-MedImage](https://huggingface.co/pottokao/DHD-MedImage)) | `models/text_encoders/` |
+   | `dhd_med_v091_8step_mxfp8.safetensors` (8-step DiT, mxfp8, from [DHD-MedImage](https://huggingface.co/pottokao/DHD-MedImage)) | `models/diffusion_models/` |
 
    plus the standard Z-Image / FLUX VAE `ae.safetensors` in `models/vae/`.
 
 3. **Start ComfyUI and load the workflow** [`workflows/medgemma2/dhd_med_v091_8step_16gb.json`](../workflows/medgemma2/dhd_med_v091_8step_16gb.json)
-   (the same file is in the [release](https://github.com/pottokao-dotcom/Dual-Head-Dragon-Med)'s `workflows/` folder; notes in [`workflows/medgemma2/USAGE.md`](../workflows/medgemma2/USAGE.md)).
+   (the same file is in the [release](https://github.com/pottokao-dotcom/DHD-MedImage)'s `workflows/` folder; notes in [`workflows/medgemma2/USAGE.md`](../workflows/medgemma2/USAGE.md)).
    The node's `model_path` input names the GGUF, so no environment variable is needed.
 
 ### Prerequisites (versions verified on the test machine)
@@ -117,7 +117,7 @@ a built-in default: a missing required setting raises an error that names the va
 | `POLY_HD_SERVE` | optional | resident server binary; default `tools/poly_serve/poly_hidden_dump_serve` in this node |
 | `POLYSTRATA_BUILD_DIR` | optional, build only | PolyStrata build dir if not `$POLYSTRATA_DIR/build-poly` |
 | `STRATA_GPU_EXPERTS` | set by the node | from the `gpu_experts` input; export only to run the wrapper by hand |
-| `POLYSTRATA_Q4_DIR`, `STRATA_TE_DIR`, `POLY_PY` | other engines only | `polystrata_qwen4`, `strata_nvfp4` (not part of DHD-Med) |
+| `POLYSTRATA_Q4_DIR`, `STRATA_TE_DIR`, `POLY_PY` | other engines only | `polystrata_qwen4`, `strata_nvfp4` (not part of DHD-MedImage) |
 
 In `oneshot` mode the node always passes the resolved model file to the PolyStrata wrapper as `POLY_GGUF`
 (the public wrapper requires it), so an empty environment variable does not break it as long as `model_path` is set.
@@ -136,7 +136,7 @@ In `oneshot` mode the node always passes the resolved model file to the PolyStra
 ### A.1 PolyStrata patch
 
 The node needs PolyStrata's `poly_hidden_dump` (per-layer hidden-state exit) and `poly_tok`, from
-`tools/poly_serve/patches/0001-dh-hidden-dump.patch` (in this node; the same file as the [release](https://github.com/pottokao-dotcom/Dual-Head-Dragon-Med)'s `patches/`), applied on upstream commit `0d73bb294`:
+`tools/poly_serve/patches/0001-dh-hidden-dump.patch` (in this node; the same file as the [release](https://github.com/pottokao-dotcom/DHD-MedImage)'s `patches/`), applied on upstream commit `0d73bb294`:
 
 ```
 git clone https://github.com/VecSzn/PolyStrata.git && cd PolyStrata

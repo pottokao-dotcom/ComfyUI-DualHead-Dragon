@@ -1,4 +1,4 @@
-# Example environment for the DualHeadStrataEncode node (DHD-Med / PolyStrata path).
+# Example environment for the DualHeadStrataEncode node (DHD-MedImage / PolyStrata path).
 # NOT sourced automatically: copy it somewhere private, fill in your paths, and `source` it before starting ComfyUI.
 # Easier: bash tools/poly_serve/install_polystrata.sh builds everything and writes tools/poly_serve/polystrata.env.sh,
 # which the node reads by itself (then only POLY_GGUF / the node's model_path is needed).
@@ -24,7 +24,7 @@ export POLY_TOK_LIB=/path/to/llama.cpp/build/bin:/path/to/cuda/lib64
 # STRATA_GPU_EXPERTS is set by the node from its gpu_experts input; export it only to run the wrapper by hand.
 # export STRATA_GPU_EXPERTS=930
 
-# --- other engines (not part of the DHD-Med path; only if you select them) ---------------------------
+# --- other engines (not part of the DHD-MedImage path; only if you select them) ---------------------------
 # polystrata_qwen4: checkout providing tools/dh_hidden_dump/poly_te_dump_q4.sh
 # export POLYSTRATA_Q4_DIR=/path/to/PolyStrata-qwen4
 # strata_nvfp4: checkout providing tools/te_dump/te_dump.py, and the Python that runs it

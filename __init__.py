@@ -572,7 +572,7 @@ class DualHeadStrataEncode(io.ComfyNode):
 
 
 class DHDMedModelPatch(io.ComfyNode):
-    """DHD-Med: the Dual-Head projection (W_out) already outputs the DiT's hidden size (3840, the space after Z-Image's
+    """DHD-MedImage: the Dual-Head projection (W_out) already outputs the DiT's hidden size (3840, the space after Z-Image's
     cap_embedder), so the DiT's own cap_embedder (RMSNorm 2560 -> Linear 3840) must be skipped. Patches this model
     clone only (ModelPatcher object patch, undone when the patch is removed); the file and other models are untouched.
     The project pipeline does the same (m8_common.load_dit: tr.cap_embedder = nn.Identity())."""

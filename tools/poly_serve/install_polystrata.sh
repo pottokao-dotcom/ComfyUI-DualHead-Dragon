@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-command installer for the PolyStrata text encoder used by the DHD-Med node (DualHeadStrataEncode).
+# One-command installer for the PolyStrata text encoder used by the DHD-MedImage node (DualHeadStrataEncode).
 #
 #   bash tools/poly_serve/install_polystrata.sh [--dir DIR] [--cuda DIR] [--cuda-arch N] [--llama-dir DIR]
 #                                               [--jobs N] [--force] [--repo-url URL]
@@ -308,7 +308,7 @@ q() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 mkdir -p "$(dirname "$ENV_OUT")"
 {
   echo "# Written by tools/poly_serve/install_polystrata.sh on $(date -u +%Y-%m-%dT%H:%M:%SZ). Re-run the installer to refresh."
-  echo "# The DHD-Med node reads this file by itself when these variables are not set in the environment."
+  echo "# The DHD-MedImage node reads this file by itself when these variables are not set in the environment."
   echo "export POLYSTRATA_DIR=$(q "$DIR")"
   echo "export POLY_TOK=$(q "$TOK")"
   echo "export POLY_TOK_LIB=$(q "$POLY_TOK_LIB_VAL")"
