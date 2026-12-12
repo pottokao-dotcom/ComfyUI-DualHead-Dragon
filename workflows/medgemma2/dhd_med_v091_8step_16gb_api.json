@@ -1,0 +1,116 @@
+{
+ "1": {
+  "class_type": "UNETLoader",
+  "inputs": {
+   "unet_name": "dhd_med_v091_8step_mxfp8.safetensors",
+   "weight_dtype": "default"
+  }
+ },
+ "2": {
+  "class_type": "DHDMedModelPatch",
+  "inputs": {
+   "model": [
+    "1",
+    0
+   ]
+  }
+ },
+ "3": {
+  "class_type": "ModelSamplingAuraFlow",
+  "inputs": {
+   "model": [
+    "2",
+    0
+   ],
+   "shift": 3.0
+  }
+ },
+ "4": {
+  "class_type": "DualHeadStrataEncode",
+  "inputs": {
+   "engine": "polystrata_gemma4",
+   "prompt": "A clinical upright PA chest radiograph of a 45-year-old male patient with an average normosthenic body habitus shows a large left pleural effusion with opacification of the left lower lung and blunting of the left costophrenic angle. The right lung is clear. The image is grayscale with no text labels",
+   "model_path": "medgemma-2-26B-A4B-it-UD-Q4_K_XL.gguf",
+   "projection_path": "medgemma2_proccoral_fullmed_v2.pt",
+   "layers": "2,23",
+   "gpu_experts": 930,
+   "max_context": 1024,
+   "strata_config": "",
+   "mode": "resident",
+   "vram_reserve_mib": 0
+  }
+ },
+ "5": {
+  "class_type": "ConditioningZeroOut",
+  "inputs": {
+   "conditioning": [
+    "4",
+    0
+   ]
+  }
+ },
+ "6": {
+  "class_type": "EmptySD3LatentImage",
+  "inputs": {
+   "width": 768,
+   "height": 768,
+   "batch_size": 1
+  }
+ },
+ "7": {
+  "class_type": "KSampler",
+  "inputs": {
+   "model": [
+    "3",
+    0
+   ],
+   "seed": 1007,
+   "steps": 8,
+   "cfg": 1.0,
+   "sampler_name": "res_multistep",
+   "scheduler": "simple",
+   "positive": [
+    "4",
+    0
+   ],
+   "negative": [
+    "5",
+    0
+   ],
+   "latent_image": [
+    "6",
+    0
+   ],
+   "denoise": 1.0
+  }
+ },
+ "8": {
+  "class_type": "VAELoader",
+  "inputs": {
+   "vae_name": "ae.safetensors"
+  }
+ },
+ "9": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "7",
+    0
+   ],
+   "vae": [
+    "8",
+    0
+   ]
+  }
+ },
+ "10": {
+  "class_type": "SaveImage",
+  "inputs": {
+   "images": [
+    "9",
+    0
+   ],
+   "filename_prefix": "dhd_med_v091"
+  }
+ }
+}

@@ -15,6 +15,7 @@ Built by inheritance so the official code paths stay in charge:
     (official Qwen-Image-2.1 prompt_rewrite contract) in front of it.
 """
 import json
+import logging
 import math
 import os
 import time
@@ -31,7 +32,7 @@ from comfy.text_encoders.qwen_image21 import QwenImage21Qwen3VLClipModel, QwenIm
 from comfy_api.latest import ComfyExtension, io
 from comfy_extras.nodes_qwen import TextEncodeQwenImage21
 
-from . import pe_core, products
+from . import dh_strata, pe_core, products
 from . import products_builtin  # noqa: F401  (registers lumina2 / flux2 / ideogram4 / boogu / joyimage)
 from .dh_backend import get_backend
 from . import dh_comfy
@@ -473,10 +474,134 @@ class DualHeadRewrite(io.ComfyNode):
         return io.NodeOutput(parsed["positive_prompt"], parsed["wh_ratio"], raw)
 
 
+class DualHeadStrataEncode(io.ComfyNode):
+    """Strata / PolyStrata text encoder + Option-A embedded-projection node.
+
+    Supports:
+      - polystrata_gemma4 (Gemma 4 26B / MedGemma 2 26B)
+      - polystrata_qwen4  (Qwen 4 / Qwen 35B A3B)
+      - strata_nvfp4      (Strata Qwen 3.8 Next NVFP4)
+    Reads `dualhead_proj.W_out` / `W_in` directly from an Option-A single-file DiT `.safetensors`
+    or from a standalone `.safetensors` / `.pt` projection file. Unloads ComfyUI models before
+    spawning the isolated subprocess so 16 GB GPUs hand off cleanly with zero residual VRAM.
+    """
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="DualHeadStrataEncode",
+            display_name="Dual-Head Strata / PolyStrata Encode",
+            category="Dual-Head Dragon",
+            description="Encode prompt with PolyStrata (Gemma 4 / MedGemma 2 / Qwen 4 / Qwen 35B) or Strata (Qwen 3.8 Next NVFP4) and project to DiT conditioning via Option-A embedded or standalone projection.",
+            inputs=[
+                io.Combo.Input("engine", options=list(dh_strata.ENGINES.keys()), default="polystrata_gemma4"),
+                io.String.Input("prompt", multiline=True, dynamic_prompts=True),
+                io.String.Input("model_path", default="", tooltip="GGUF for PolyStrata: absolute path or a file name in models/text_encoders (leave empty to use the POLY_GGUF env var; there is no built-in default). Ignored for strata_nvfp4 when strata_config is set."),
+                io.String.Input("projection_path", default="", tooltip="Path to Option-A merged DiT .safetensors (containing dualhead_proj.W_out) or standalone .pt/.safetensors projection. Also accepts a file name inside models/diffusion_models, unet, checkpoints or text_encoders."),
+                io.String.Input("layers", default="2,23", tooltip="Comma-separated hidden layer indices to tap (e.g. 2,23 for Gemma 4 / MedGemma 2)."),
+                io.Int.Input("gpu_experts", default=930, min=0, max=16384, tooltip="STRATA_GPU_EXPERTS: experts kept in VRAM (the rest stay in RAM and are staged per batch; features are bit-identical for any count). 930 = MedGemma 2 Q4 next to the mxfp8 DiT at 768x768 on 16 GB with ~1 GB margin; 2400 only when the TE runs alone (oneshot)."),
+                io.Int.Input("max_context", default=1024, min=128, max=8192),
+                io.String.Input("strata_config", default="", optional=True, tooltip="Optional config path for strata_nvfp4 engine."),
+                io.Combo.Input("mode", options=["resident", "oneshot"], default="resident", optional=True,
+                               tooltip="resident: the 26B stays loaded next to the DiT between images (polystrata_gemma4; needs tools/poly_serve built). "
+                                       "oneshot: old behaviour, unload ComfyUI models and run a fresh subprocess per prompt (reloads the 26B every time)."),
+                io.Int.Input("vram_reserve_mib", default=0, min=0, max=65536, optional=True,
+                             tooltip="PolyStrata --vram-reserve-mib: VRAM left free after the expert cache is filled (0 = engine default)."),
+            ],
+            outputs=[
+                io.Conditioning.Output(display_name="conditioning"),
+            ],
+        )
+
+    @classmethod
+    def _resolve_proj_path(cls, projection_path: str) -> str:
+        p = projection_path.strip()
+        if os.path.isfile(p):
+            return p
+        for folder in ("diffusion_models", "unet", "checkpoints", "text_encoders"):
+            if folder in folder_paths.folder_names_and_paths:
+                try:
+                    cand = folder_paths.get_full_path(folder, p)
+                    if cand and os.path.isfile(cand):
+                        return cand
+                except Exception:
+                    pass
+        raise FileNotFoundError(f"Projection / Option-A DiT file not found: {projection_path}")
+
+    @classmethod
+    def _resolve_model_path(cls, model_path: str) -> str:
+        """Absolute path, or a file name inside models/text_encoders (or models/LLM), so workflows carry no local paths."""
+        p = (model_path or "").strip()
+        if not p or os.path.isfile(p):
+            return p
+        for folder in ("text_encoders", "LLM", "llm"):
+            if folder in folder_paths.folder_names_and_paths:
+                cand = folder_paths.get_full_path(folder, p)
+                if cand and os.path.isfile(cand):
+                    return cand
+        raise FileNotFoundError(f"Text model GGUF not found (absolute path or name in models/text_encoders): {model_path}")
+
+    @classmethod
+    def execute(cls, engine, prompt, model_path="", projection_path="", layers="2,23",
+                gpu_experts=2400, max_context=1024, strata_config="", mode="resident", vram_reserve_mib=0) -> io.NodeOutput:
+        resident = mode == "resident" and engine == "polystrata_gemma4"
+        if not resident:
+            # one-shot: release ComfyUI VRAM so 16 GB GPUs can run 26B-35B MoE TE cleanly in subprocess
+            dh_strata.release_all()
+            comfy.model_management.unload_all_models()
+            comfy.model_management.soft_empty_cache()
+
+        t0 = time.time()
+        layer_tuple = tuple(int(x.strip()) for x in layers.split(",") if x.strip())
+        proj_file = cls._resolve_proj_path(projection_path)
+        pcs, h, lay = dh_strata.extract_hidden(
+            engine=engine,
+            prompt=prompt,
+            model_path=cls._resolve_model_path(model_path),
+            layers=layer_tuple,
+            gpu_experts=gpu_experts,
+            max_context=max_context,
+            strata_config=(strata_config or "").strip(),
+            resident=resident,
+            vram_reserve_mib=vram_reserve_mib,
+        )
+        cond = dh_strata.project_to_dit(prompt, pcs, h, lay, proj_file)
+        srv = dh_strata.last_server()
+        logging.info("DualHeadStrataEncode: %d tokens, %.2f s (%s%s)", cond.shape[1], time.time() - t0, mode if resident else "oneshot",
+                     f", engine started in {srv.load_s:.1f} s" if resident and srv is not None and srv.started_now else "")
+        return io.NodeOutput([[cond, {}]])
+
+
+class DHDMedModelPatch(io.ComfyNode):
+    """DHD-Med: the Dual-Head projection (W_out) already outputs the DiT's hidden size (3840, the space after Z-Image's
+    cap_embedder), so the DiT's own cap_embedder (RMSNorm 2560 -> Linear 3840) must be skipped. Patches this model
+    clone only (ModelPatcher object patch, undone when the patch is removed); the file and other models are untouched.
+    The project pipeline does the same (m8_common.load_dit: tr.cap_embedder = nn.Identity())."""
+
+    @classmethod
+    def define_schema(cls) -> io.Schema:
+        return io.Schema(
+            node_id="DHDMedModelPatch",
+            display_name="DHD Med Model Patch (skip cap_embedder)",
+            category="Dual-Head Dragon",
+            description="Replace the Z-Image DiT's cap_embedder with identity for this model only, so Dual-Head projected conditioning (3840-d) goes straight in.",
+            inputs=[io.Model.Input("model")],
+            outputs=[io.Model.Output()],
+        )
+
+    @classmethod
+    def execute(cls, model) -> io.NodeOutput:
+        dm = model.get_model_object("diffusion_model")
+        if not hasattr(dm, "cap_embedder"):
+            raise ValueError("DHD Med Model Patch: this model has no cap_embedder (expects a Z-Image / Lumina2 DiT)")
+        m = model.clone()
+        m.add_object_patch("diffusion_model.cap_embedder", torch.nn.Identity())
+        return io.NodeOutput(m)
+
+
 class DualHeadDragonExtension(ComfyExtension):
     @override
     async def get_node_list(self) -> list[type[io.ComfyNode]]:
-        return [DualHeadDragonLoader, TextEncodeQwenImage21DualHead, DualHeadRewrite]
+        return [DualHeadDragonLoader, TextEncodeQwenImage21DualHead, DualHeadRewrite, DualHeadStrataEncode, DHDMedModelPatch]
 
 
 async def comfy_entrypoint() -> DualHeadDragonExtension:

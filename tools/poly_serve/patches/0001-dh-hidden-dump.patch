@@ -1,0 +1,596 @@
+From 33cbdd545908605d57ea11e39d81d8266bc99439 Mon Sep 17 00:00:00 2001
+From: pottokao <pottokao@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 10:27:06 +0800
+Subject: [PATCH] [Engine] dh-hidden-dump: Engine::tap (each layer's output
+ rows + final norm) and poly_hidden_dump, a te_dump_gemma3-compatible
+ text-encoder exit
+
+Opt-in: with Engine::tap empty nothing changes. While set, eval() records/replays no launch and
+never splits a window in halves; one card only. tools/dh_hidden_dump: llama.cpp tokenizer helper
+(poly_tok), a wrapper (poly_te_dump.sh) and a README. Used by ComfyUI-DualHeadDragon.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ engine/cmake/strata_poly.cmake       |  12 ++
+ engine/src/poly/engine.cpp           |  28 ++-
+ engine/src/poly/engine.hpp           |  11 ++
+ engine/src/poly/hidden_dump.cpp      | 246 +++++++++++++++++++++++++++
+ tools/dh_hidden_dump/README.md       |  91 ++++++++++
+ tools/dh_hidden_dump/poly_te_dump.sh |  18 ++
+ tools/dh_hidden_dump/poly_tok.cpp    |  38 +++++
+ 7 files changed, 440 insertions(+), 4 deletions(-)
+ create mode 100644 engine/src/poly/hidden_dump.cpp
+ create mode 100644 tools/dh_hidden_dump/README.md
+ create mode 100755 tools/dh_hidden_dump/poly_te_dump.sh
+ create mode 100644 tools/dh_hidden_dump/poly_tok.cpp
+
+diff --git a/engine/cmake/strata_poly.cmake b/engine/cmake/strata_poly.cmake
+index cd9e49d49..953dabfdf 100644
+--- a/engine/cmake/strata_poly.cmake
++++ b/engine/cmake/strata_poly.cmake
+@@ -220,6 +220,18 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
+                                            ${_strata_gpu_blas_target} ${_strata_gpu_runtime_target}
+                                            ${_strata_poly_driver}
+                                            Threads::Threads)
++  # dh-hidden-dump: the engine as a text encoder (every layer's rows through Engine::tap); needs the model file, so
++  # it is run by hand: poly_hidden_dump MODEL.gguf TOKENS.bin OUT.bin (its usage says the rest)
++  add_executable(poly_hidden_dump src/poly/hidden_dump.cpp src/poly/engine.cpp src/poly/expert_card.cpp src/poly/glm5next.cpp
++                                  src/poly/qwen35.cpp src/poly/gemma4.cpp src/poly/deepseek4.cpp
++                                  src/poly/lfm2moe.cpp src/poly/flint.cpp src/poly/kolibri1.cpp src/poly/laguna.cpp src/poly/inkling2.cpp src/poly/inkling2_pictures.cpp src/poly/inkling2.cu
++                                  src/poly/cpu_experts.cpp src/poly/kernels.cu src/poly/kernels_dsv4.cu
++                                  src/core/conversation_memory.cpp)
++  target_include_directories(poly_hidden_dump PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
++                                                     ${_strata_gpu_include_directories})
++  target_link_libraries(poly_hidden_dump PRIVATE strata_poly_mmq strata_kernels strata_spec strata_quant
++                                                ${_strata_gpu_blas_target} ${_strata_gpu_runtime_target}
++                                                ${_strata_poly_driver} Threads::Threads)
+   # needs the model file, so it is run by hand: poly_expert_parity MODEL.gguf
+   add_executable(poly_expert_parity src/poly/expert_parity.cpp src/poly/cpu_experts.cpp src/poly/kernels.cu)
+   target_include_directories(poly_expert_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+index 0511b806c..d1012b2ee 100644
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -4849,6 +4849,16 @@ void Engine::embed_rows(const int32_t* tokens, int64_t pos, int n, float* rows)
+         for (int t = 0; t < n; ++t) one(t);
+ }
+ 
++// dh-hidden-dump: n rows of the residual (streams() x n_embd_ floats each; the final norm's rows: n_embd_ each) read
++// back after the stream's work so far, and handed to `tap` with the call's first position.
++void Engine::tap_rows(int il, const float* dev, int n) {
++    const size_t row = (size_t) (il == n_layer_ ? 1 : streams()) * (size_t) n_embd_;
++    tap_buf_.resize((size_t) n * row);
++    ck(cudaStreamSynchronize(cs(st_)), "tap");
++    ck(cudaMemcpy(tap_buf_.data(), dev, tap_buf_.size() * sizeof(float), cudaMemcpyDeviceToHost), "tap");
++    tap(il, tap_buf_.data(), n, pos_);
++}
++
+ void Engine::dbg(const char* name, int il, const float* dev, int n) {
+     if (!opt_.dump) return;
+     std::vector<float> h((size_t) n);
+@@ -7559,7 +7569,7 @@ void Engine::run(const int32_t* tokens, int n) {
+     // when the rows outgrow what it was sized for (head_key()).  A prompt's few tokens are not a window: they
+     // leave no snapshots of the recurrent state, so their launches are others.
+     // (never with the scratch in a prompt batch's layout: the recordings hold the few tokens' buffers)
+-    bool replay = opt_.graphs && n <= opt_.window && (windowed_ || block_pass_ || n == 1) && !opt_.dump &&
++    bool replay = opt_.graphs && n <= opt_.window && (windowed_ || block_pass_ || n == 1) && !opt_.dump && !tap &&
+                   !prompt_scratch_;
+     for (int t = 0; t < n && replay; ++t) replay = !image_at(pos_ + t);
+     if (replay && n == 1 && !layer_records() && !card_routes() && !bell_on(n)) replay = false;   // a token's own launches
+@@ -7585,7 +7595,7 @@ void Engine::run(const int32_t* tokens, int n) {
+     // (picks_like_alone() implies the window is not on the card: card_moe(n) has neither the doorbell nor
+     // card_routes() for it.  Not in halves, whose two halves would share h_ids_: they need reads_by_layer(), which
+     // no family with the doorbell has.)
+-    const bool halves = n > 1 && windowed_ && !card_routes() && halves_;
++    const bool halves = n > 1 && windowed_ && !card_routes() && halves_ && !tap;
+     const bool like_alone = n > 1 && windowed_ && !halves && picks_like_alone();
+     bool card_picks = false;   // the layer up() took last is routed on the card for moe()
+     const auto up = [&](int il, int m, size_t rec) {
+@@ -7815,7 +7825,10 @@ void Engine::run(const int32_t* tokens, int n) {
+     for (int il = lo_; il < hi_; il = next_layer(il)) {
+         Layer& L = layers_[(size_t) il];
+         up(il, n, (size_t) n - 1);
+-        if (!L.moe) continue;
++        if (!L.moe) {
++            if (tap) tap_rows(il, r_, n);   // dh-hidden-dump: a layer without routed experts ends in its head
++            continue;
++        }
+         if (batched(L, n)) {
+             moe_rows(L, il, n);
+         } else if (!on_card(il, n, (size_t) n - 1)) {
+@@ -7831,6 +7844,7 @@ void Engine::run(const int32_t* tokens, int n) {
+             bell_serve();
+         }
+         tail(il, n, (size_t) n - 1);
++        if (tap) tap_rows(il, r_, n);   // dh-hidden-dump: the layer's output rows
+     }
+ }
+ 
+@@ -8456,6 +8470,7 @@ void Engine::carry_in(int64_t from, int n) {
+ }
+ 
+ void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
++    if (tap && (next_ || split_)) throw std::runtime_error("the hidden-state tap takes one card (no --layer-split)");
+     const bool picks = !next_ && std::exchange(eval_picks_, false) && want_logits && n == 1 && d_picks_;
+     OnCard here(device_, split_);
+     try {
+@@ -8471,10 +8486,15 @@ void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
+         stats_.tokens += n;
+         return;
+     }
++    // dh-hidden-dump: every row's final norm (output_rows() of all n, into xn_, which the tail below writes again)
++    if (tap) {
++        output_rows(0, n, xn_);
++        tap_rows(n_layer_, xn_, n);
++    }
+     // The model's output: the last token's for the logits, and every token's for the draft block.
+     picks_ = picks;
+     if (want_logits || draft_) {
+-        const bool replay = opt_.graphs && n == 1 && want_logits && !opt_.dump && !prompt_scratch_;
++        const bool replay = opt_.graphs && n == 1 && want_logits && !opt_.dump && !prompt_scratch_ && !tap;
+         const int m = draft_ ? n : 1;
+         float* h = draft_ ? hn_ + n_embd_ : xn_;
+         const auto tail = [&] {
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+index fbd591027..ed6fc9ee8 100644
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -21,6 +21,7 @@
+ #include <condition_variable>
+ #include <cstddef>
+ #include <cstdint>
++#include <functional>
+ #include <deque>
+ #include <map>
+ #include <memory>
+@@ -297,6 +298,14 @@ public:
+     /// last one.
+     void eval(const int32_t* tokens, int n, bool want_logits);
+     const float* logits() const { return next_ ? next_->logits() : h_logits_; }
++    /// dh-hidden-dump (opt-in; while empty nothing changes): eval() hands it each layer's output rows as the layer
++    /// ends (the residual after the layer's last write and its output scale, streams() x n_embd() floats a token,
++    /// read back to the host), and after the last layer the final norm's rows (`layer` == n_layer()), each with the
++    /// call's first position.  While it is set, eval() records and replays no launch (as with Options::dump) and a
++    /// window never goes in halves, so every layer runs over the call's rows in place.  One card only (no
++    /// --layer-split): eval() refuses it with a later card.
++    std::function<void(int layer, const float* rows, int n, int64_t pos)> tap;
++    int n_layer() const { return n_layer_; }
+     /// Feed n tokens of a prompt, none of them a picture's row, as eval() without logits would in calls of
+     /// max_rows(): the same tokens a call.  With experts outside the cache it is faster than those calls, the
+     /// more the more of them n is; under stage_ahead tokens it makes those calls.  The result is the calls' own
+@@ -803,6 +812,7 @@ protected:
+     void follow_loop();
+     void embed(int32_t token, float* dst) const;
+     void dbg(const char* name, int il, const float* dev, int n);
++    void tap_rows(int il, const float* dev, int n);   ///< dh-hidden-dump: `tap` with the rows read back
+     float* fbuf(size_t n);
+     int room(int n) const;
+     int room_key(int n) const;
+@@ -1017,6 +1027,7 @@ protected:
+ 
+     // geometry
+     int n_embd_ = 0, n_layer_ = 0, n_vocab_ = 0;
++    std::vector<float> tap_buf_;   ///< dh-hidden-dump: the rows tap_rows() read back
+     int n_ff_ = 0;            ///< a dense FFN's width, in the architectures that have one
+     int n_expert_ = 0, n_used_ = 0, n_ff_exp_ = 0, n_ff_shexp_ = 0, n_moe_ = 0;
+     int rows_ = 1;            ///< tokens the scratch is sized for
+diff --git a/engine/src/poly/hidden_dump.cpp b/engine/src/poly/hidden_dump.cpp
+new file mode 100644
+index 000000000..366e07984
+--- /dev/null
++++ b/engine/src/poly/hidden_dump.cpp
+@@ -0,0 +1,246 @@
++// src/poly/hidden_dump.cpp - dh-hidden-dump: the engine as a text encoder.  Each prompt (token ids and pieces, as
++// poly_tok writes them from templated strings) goes through eval() from position 0 in calls of max_rows() tokens,
++// and Engine::tap hands back every layer's output rows; the ones asked for are written beside the final norm's rows
++// (output_norm of the last layer's residual, what output.weight multiplies), in te_dump_gemma3's format, so the same
++// reader takes either tool's file.
++//
++// usage: poly_hidden_dump MODEL.gguf TOKENS.bin OUT.bin [options]   (kUsage)
++// TOKENS.bin: repeated {u32 n, i32 ids[n], n x {u32 len, bytes} piece}
++// OUT.bin   : u32 d, u32 n_extra, n_extra x i32 il; per prompt {u32 n, i32 ids[n], n x {u32 len, bytes} piece,
++//             f32 h[n*d], n_extra x f32 layer[n*d], i32 argmax_last}
++// layer il is the residual after block il+1 (llama.cpp's l_out-<il>); h is llama.cpp's t_embd (result_norm).
++#include "engine.hpp"
++
++#include <algorithm>
++#include <cerrno>
++#include <chrono>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++namespace {
++
++const char* const kUsage =
++    "usage: poly_hidden_dump MODEL.gguf TOKENS.bin OUT.bin [options]\n"
++    "  --layers L,L,...       the layers whose output rows are written beside h (default 19,23; 0-based, l_out-L)\n"
++    "  --max-context N        the engine's context, the longest prompt (default 4096)\n"
++    "  --prompt-batch N       the prompt's tokens one eval() takes (default the engine's, 1024)\n"
++    "  --vram-reserve-mib N   VRAM left free after the expert cache is filled, as strata-poly's\n"
++    "  --threads N            the CPU experts' threads\n"
++    "  --no-gpu-experts       every routed expert on the CPU\n"
++    "  --expert-profile FILE  the expert cache's order (read only)\n"
++    "  --kv fp16|fp8          the attention caches' format (default fp16)\n"
++    "  --cpu-share F          of a prompt batch's experts outside VRAM, the share the CPU computes (default 0: none,\n"
++    "                         so the split does not follow timing; below 0: the engine's own, timed)\n"
++    "  --adapt                let the expert cache change while prompts are read (default: frozen, no swaps, so a\n"
++    "                         prompt's bits do not depend on the ones before it)\n"
++    "  --repeat N             read the whole file N times (timing; only the last pass is written)\n";
++
++bool rd(FILE* f, void* p, size_t n) { return std::fread(p, 1, n, f) == n; }
++
++int number(const std::string& opt, const char* v, long lo) {
++    char* end = nullptr;
++    errno = 0;
++    const long n = std::strtol(v, &end, 10);
++    if (end == v || *end || errno == ERANGE || n < lo || n > INT32_MAX)
++        throw std::runtime_error(opt + " needs a whole number of at least " + std::to_string(lo));
++    return (int) n;
++}
++
++struct Prompt {
++    std::vector<int32_t> ids;
++    std::vector<std::string> pieces;
++};
++
++void put(FILE* f, const void* p, size_t n) {
++    if (std::fwrite(p, 1, n, f) != n) throw std::runtime_error("cannot write the output");
++}
++
++}  // namespace
++
++int main(int argc, char** argv) {
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
++    if (!std::getenv("STRATA_SLOTS_WARP")) setenv("STRATA_SLOTS_WARP", "1", 0);   // strata-poly's default (main.cpp)
++#endif
++    try {
++        if (argc < 4) throw std::runtime_error(kUsage);
++        strata::poly::Options o;
++        o.model = argv[1];
++        o.max_context = 4096;
++        o.draft = false;
++        o.window = 1;
++        o.cpu_share = 0.f;   // the engine's default (-1) splits by measured time: the bits would follow the timing
++        std::vector<int> layers{19, 23};
++        bool adapt = false;
++        int repeat = 1;
++        for (int i = 4; i < argc; ++i) {
++            const std::string a = argv[i];
++            auto val = [&]() -> const char* {
++                if (i + 1 >= argc) throw std::runtime_error(a + " needs a value");
++                return argv[++i];
++            };
++            if (a == "--layers") {
++                layers.clear();
++                std::string s = val();
++                for (size_t p = 0; p < s.size();) {
++                    size_t q = s.find(',', p);
++                    if (q == std::string::npos) q = s.size();
++                    if (q > p) layers.push_back(number(a, s.substr(p, q - p).c_str(), 0));
++                    p = q + 1;
++                }
++            } else if (a == "--max-context") o.max_context = number(a, val(), 2);
++            else if (a == "--prompt-batch") o.prompt_batch = number(a, val(), 1);
++            else if (a == "--vram-reserve-mib") o.vram_reserve_mib = number(a, val(), 0);
++            else if (a == "--threads") o.threads = number(a, val(), 0);
++            else if (a == "--no-gpu-experts") o.gpu_experts = false;
++            else if (a == "--cpu-share") o.cpu_share = std::strtof(val(), nullptr);
++            else if (a == "--expert-profile") o.profile = val();
++            else if (a == "--kv") {
++                const std::string f = val();
++                if (f == "fp16") o.kv_format = strata::poly::KvFmt::kFp16;
++                else if (f == "fp8") o.kv_format = strata::poly::KvFmt::kFp8;
++                else throw std::runtime_error("--kv is fp16 or fp8");
++            } else if (a == "--adapt") adapt = true;
++            else if (a == "--repeat") repeat = number(a, val(), 1);
++            else throw std::runtime_error("unknown option " + a + "\n" + kUsage);
++        }
++        if (!adapt) {
++            o.freeze_experts = true;
++            o.expert_swaps = 0;
++        }
++
++        std::vector<Prompt> prompts;
++        {
++            FILE* fi = std::fopen(argv[2], "rb");
++            if (!fi) throw std::runtime_error(std::string("cannot read ") + argv[2]);
++            uint32_t n;
++            while (rd(fi, &n, 4)) {
++                Prompt p;
++                p.ids.resize(n);
++                if (n && !rd(fi, p.ids.data(), 4 * (size_t) n)) throw std::runtime_error("TOKENS.bin ends early");
++                for (uint32_t t = 0; t < n; ++t) {
++                    uint32_t L;
++                    if (!rd(fi, &L, 4)) throw std::runtime_error("TOKENS.bin ends early");
++                    std::string s(L, '\0');
++                    if (L && !rd(fi, &s[0], L)) throw std::runtime_error("TOKENS.bin ends early");
++                    p.pieces.push_back(std::move(s));
++                }
++                if (n < 1 || (int64_t) n > o.max_context)
++                    throw std::runtime_error("a prompt of " + std::to_string(n) + " tokens (1 to --max-context)");
++                prompts.push_back(std::move(p));
++            }
++            std::fclose(fi);
++        }
++
++        const auto t_load = std::chrono::steady_clock::now();
++        auto e = strata::poly::Engine::open(o);
++        const double load_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_load).count();
++        const int d = e->n_embd(), nl = e->n_layer(), nv = e->n_vocab();
++        for (int il : layers)
++            if (il >= nl) throw std::runtime_error("--layers: the model has " + std::to_string(nl) + " layers");
++        std::fprintf(stderr,
++                     "poly_hidden_dump: loaded in %.1f s: n_embd %d, %d layers, %d prompts, eval %d tokens a call, "
++                     "%lld MiB VRAM free, %d of %d experts cached (%.2f GiB)%s\n",
++                     load_s, d, nl, (int) prompts.size(), e->max_rows(), (long long) e->vram_free_mib(),
++                     e->cached_experts(), e->total_experts(), e->cached_gib(), adapt ? "" : ", frozen");
++
++        // what the tap fills for the prompt being read
++        std::vector<float> h;
++        std::vector<std::vector<float>> lay(layers.size());
++        std::vector<int64_t> got_h, got_l(layers.size());
++        int64_t cur_n = 0;
++        e->tap = [&](int il, const float* rows, int n, int64_t pos) {
++            if (pos < 0 || pos + n > cur_n) throw std::runtime_error("tap: rows outside the prompt");
++            if (il == nl) {
++                std::memcpy(h.data() + (size_t) pos * d, rows, (size_t) n * d * sizeof(float));
++                got_h[0] += n;
++                return;
++            }
++            for (size_t k = 0; k < layers.size(); ++k)
++                if (layers[k] == il) {
++                    std::memcpy(lay[k].data() + (size_t) pos * d, rows, (size_t) n * d * sizeof(float));
++                    got_l[k] += n;
++                }
++        };
++        got_h.assign(1, 0);
++
++        FILE* fo = nullptr;
++        double total_s = 0;
++        int64_t total_tok = 0;
++        for (int pass = 0; pass < repeat; ++pass) {
++            const bool write = pass == repeat - 1;
++            if (write) {
++                fo = std::fopen(argv[3], "wb");
++                if (!fo) throw std::runtime_error(std::string("cannot write ") + argv[3]);
++                const uint32_t ud = (uint32_t) d, ne = (uint32_t) layers.size();
++                put(fo, &ud, 4);
++                put(fo, &ne, 4);
++                for (int il : layers) {
++                    const int32_t x = il;
++                    put(fo, &x, 4);
++                }
++            }
++            total_s = 0;
++            total_tok = 0;
++            for (size_t s = 0; s < prompts.size(); ++s) {
++                const Prompt& p = prompts[s];
++                const int n = (int) p.ids.size();
++                cur_n = n;
++                h.assign((size_t) n * d, 0.f);
++                for (auto& v : lay) v.assign((size_t) n * d, 0.f);
++                got_h[0] = 0;
++                std::fill(got_l.begin(), got_l.end(), 0);
++                const auto t0 = std::chrono::steady_clock::now();
++                e->reset();
++                for (int i = 0; i < n;) {
++                    const int m = std::min(n - i, e->max_rows());
++                    e->eval(p.ids.data() + i, m, i + m == n);
++                    i += m;
++                }
++                e->end_read();
++                const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
++                total_s += sec;
++                total_tok += n;
++                if (got_h[0] != n) throw std::runtime_error("tap: h got " + std::to_string(got_h[0]) + " rows of " + std::to_string(n));
++                for (size_t k = 0; k < layers.size(); ++k)
++                    if (got_l[k] != n)
++                        throw std::runtime_error("tap: layer " + std::to_string(layers[k]) + " got " +
++                                                 std::to_string(got_l[k]) + " rows of " + std::to_string(n));
++                const float* lg = e->logits();
++                int32_t bi = 0;
++                for (int x = 1; x < nv; ++x)
++                    if (lg[x] > lg[bi]) bi = x;
++                if (write) {
++                    const uint32_t un = (uint32_t) n;
++                    put(fo, &un, 4);
++                    put(fo, p.ids.data(), 4 * (size_t) n);
++                    for (const std::string& pc : p.pieces) {
++                        const uint32_t L = (uint32_t) pc.size();
++                        put(fo, &L, 4);
++                        put(fo, pc.data(), pc.size());
++                    }
++                    put(fo, h.data(), h.size() * sizeof(float));
++                    for (const auto& v : lay) put(fo, v.data(), v.size() * sizeof(float));
++                    put(fo, &bi, 4);
++                }
++                std::fprintf(stderr, "prompt %zu: %d tokens %.3f s argmax %d\n", s, n, sec, bi);
++            }
++        }
++        if (fo && std::fclose(fo) != 0) throw std::runtime_error("cannot write the output");
++        const strata::poly::Stats& st = e->stats();
++        std::fprintf(stderr,
++                     "DONE %zu prompts %lld tokens %.3f s (%.1f tok/s); experts from VRAM %lld, CPU %lld, batch "
++                     "cached %lld staged %lld\n",
++                     prompts.size(), (long long) total_tok, total_s, total_s > 0 ? (double) total_tok / total_s : 0.0,
++                     (long long) st.gpu_experts, (long long) st.cpu_experts, (long long) st.batch_cached,
++                     (long long) st.batch_staged);
++        return 0;
++    } catch (const std::exception& x) {
++        std::fprintf(stderr, "poly_hidden_dump: %s\n", x.what());
++        return 1;
++    }
++}
+diff --git a/tools/dh_hidden_dump/README.md b/tools/dh_hidden_dump/README.md
+new file mode 100644
+index 000000000..56580b2ca
+--- /dev/null
++++ b/tools/dh_hidden_dump/README.md
+@@ -0,0 +1,91 @@
++# dh_hidden_dump: PolyStrata as a text encoder
++
++`poly_hidden_dump` runs prompts through the PolyStrata engine and writes the hidden states
++(selected layers' output rows plus the final-norm rows) instead of generating text. It is the
++text-encoder backend used by the ComfyUI node pack **ComfyUI-DualHeadDragon** (Dual-Head Dragon
++Med), which feeds these hidden states to an image DiT.
++
++The engine change is opt-in: `Engine::tap` is an empty `std::function`; while it is empty nothing
++in `eval()` changes. While it is set, `eval()` records/replays no CUDA graph launch (as with
++`Options::dump`), never splits a window in halves, and refuses `--layer-split` (one card only).
++
++## Files
++
++| file | what |
++|---|---|
++| `engine/src/poly/hidden_dump.cpp` | the `poly_hidden_dump` executable |
++| `engine/src/poly/engine.{hpp,cpp}` | `Engine::tap` / `tap_rows()` / `n_layer()` |
++| `engine/cmake/strata_poly.cmake` | the `poly_hidden_dump` target |
++| `tools/dh_hidden_dump/poly_tok.cpp` | tokenizer helper (llama.cpp, vocabulary only) |
++| `tools/dh_hidden_dump/poly_te_dump.sh` | wrapper: strings in, hidden states out (tokenize + dump) |
++
++## Binary formats (all little-endian)
++
++Wrapper input `in.bin` (what `poly_tok` reads): repeated `{u32 nbytes, bytes}` — strings with the
++chat template already applied; tokenized with `add_special=false, parse_special=true`.
++
++`TOKENS.bin` (what `poly_tok` writes and `poly_hidden_dump` reads):
++repeated `{u32 n, i32 ids[n], n x {u32 len, bytes} piece}`.
++
++Output `out.bin`:
++
++```
++u32 d, u32 n_extra, n_extra x i32 il
++per prompt: {u32 n, i32 ids[n], n x {u32 len, bytes} piece,
++             f32 h[n*d], n_extra x f32 layer[n*d], i32 argmax_last}
++```
++
++`layer il` is the residual after block il+1 (llama.cpp's `l_out-<il>`); `h` is the final norm's
++rows (llama.cpp's `result_norm` / `t_embd`). `argmax_last` is the argmax of the last token's logits.
++This is the same format as `te_dump_gemma3`, so one reader takes either tool's file.
++
++## Build
++
++`poly_hidden_dump` is a target of the engine's CMake project (needs `STRATA_BUILD_POLY=ON`,
++`STRATA_NATIVE_EXPERTS=ON` and CUDA). Example (the options used for the tested build, CUDA, sm_120):
++
++```
++cmake -S engine -B build-poly -G Ninja -DCMAKE_BUILD_TYPE=Release \
++      -DCMAKE_CUDA_COMPILER=/path/to/cuda/bin/nvcc -DCMAKE_CUDA_ARCHITECTURES=120 \
++      -DSTRATA_ENABLE_CUDA=ON -DSTRATA_BUILD_POLY=ON -DSTRATA_NATIVE_EXPERTS=ON \
++      -DSTRATA_Q6K_EXPERTS=ON -DSTRATA_OWN_CPU_QUANT=ON -DSTRATA_GEOMETRY=flash_next
++cmake --build build-poly --target poly_hidden_dump
++```
++
++`poly_tok` links against a llama.cpp build (only the tokenizer is used; the model is loaded with
++`vocab_only`):
++
++```
++LLAMA=/path/to/llama.cpp     # built with cmake, shared libs in $LLAMA/build/bin
++c++ -O2 -std=c++17 tools/dh_hidden_dump/poly_tok.cpp -o tools/dh_hidden_dump/poly_tok \
++    -I$LLAMA/include -I$LLAMA/ggml/include -L$LLAMA/build/bin -lllama
++# if llama.cpp was built with CUDA, also add: -Wl,-rpath-link,/path/to/cuda/lib64
++```
++
++At run time `poly_tok` needs llama.cpp's shared libraries (and CUDA's, for a CUDA build of
++llama.cpp) on the library path: set `POLY_TOK_LIB=$LLAMA/build/bin[:/path/to/cuda/lib64]`, which
++the wrapper prepends to `LD_LIBRARY_PATH`.
++
++## Run
++
++```
++POLY_GGUF=/path/to/model.gguf STRATA_GPU_EXPERTS=930 \
++  tools/dh_hidden_dump/poly_te_dump.sh in.bin out.bin --layers 2,23 --max-context 1024
++```
++
++Wrapper environment: `POLY_GGUF` (required, the model file), `POLY_TOK` (default: `poly_tok`
++beside the script), `POLY_HD` (default: `<repo>/build-poly/poly_hidden_dump`), `POLY_TOK_LIB`
++(optional, prepended to `LD_LIBRARY_PATH` for `poly_tok`).
++
++Options the ComfyUI node uses:
++
++- `--layers L,L,...` — layers whose output rows are written beside `h` (0-based, `l_out-L`; default `19,23`).
++- `--max-context N` — the engine's context, i.e. the longest prompt (default 4096).
++- `--vram-reserve-mib N` — VRAM left free after the expert cache is filled (as in `strata-poly`).
++- environment `STRATA_GPU_EXPERTS=N` — how many routed experts are cached on the GPU (the rest stay
++  in RAM); use it to leave room for a DiT on the same card. The cache is frozen by default
++  (`--adapt` lets it change), so a prompt's result does not depend on earlier prompts.
++
++`poly_hidden_dump` without arguments prints all options. The node's resident mode uses a variant
++with an extra `--serve` option (kept in the node repository, `tools/poly_serve/`), which links the
++objects of this target.
+diff --git a/tools/dh_hidden_dump/poly_te_dump.sh b/tools/dh_hidden_dump/poly_te_dump.sh
+new file mode 100755
+index 000000000..79cac87b0
+--- /dev/null
++++ b/tools/dh_hidden_dump/poly_te_dump.sh
+@@ -0,0 +1,18 @@
++#!/usr/bin/env bash
++# poly_te_dump.sh: te_dump_gemma3_x86 的 PolyStrata 替身（同輸入、同輸出格式）。
++#   in.bin : repeated {u32 nbytes, bytes}（已套好 chat template 的字串；add_special=false, parse_special=true 斷詞）
++#   out.bin: u32 d, u32 n_extra, n_extra x i32 il; 每句 {u32 n, i32 ids[n], n x {u32 len, bytes} piece,
++#            f32 h[n*d], n_extra x f32 layer[n*d], i32 argmax_last}
++# usage: poly_te_dump.sh in.bin out.bin [--layers 19,23] [--max-context 1024] [--vram-reserve-mib N] [...poly_hidden_dump 選項]
++# 斷詞用 llama.cpp 的 tokenizer（poly_tok，只載詞表），前傳用 PolyStrata（poly_hidden_dump）。
++# env: POLY_GGUF (required: the model file), POLY_TOK (default: poly_tok beside this script),
++#      POLY_HD (default: <repo>/build-poly/poly_hidden_dump), POLY_TOK_LIB (optional: dirs with libllama/libggml for poly_tok)
++set -euo pipefail
++here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
++GG=${POLY_GGUF:?set POLY_GGUF to the model .gguf}
++TOK=${POLY_TOK:-$here/poly_tok}
++HD=${POLY_HD:-$here/../../build-poly/poly_hidden_dump}
++in=$1; out=$2; shift 2
++tmp=$(mktemp -d "${TMPDIR:-/tmp}/polyte_XXXXXX"); trap 'rm -rf "$tmp"' EXIT
++LD_LIBRARY_PATH="${POLY_TOK_LIB:+$POLY_TOK_LIB:}${LD_LIBRARY_PATH:-}" "$TOK" "$GG" "$in" "$tmp/tok.bin"
++"$HD" "$GG" "$tmp/tok.bin" "$out" "$@"
+diff --git a/tools/dh_hidden_dump/poly_tok.cpp b/tools/dh_hidden_dump/poly_tok.cpp
+new file mode 100644
+index 000000000..ea1243833
+--- /dev/null
++++ b/tools/dh_hidden_dump/poly_tok.cpp
+@@ -0,0 +1,38 @@
++// poly_tok: llama.cpp tokenizer only (vocab_only load) -> the token ids and pieces the te_dump tools use.
++// usage: poly_tok model.gguf in.bin out.bin
++// in.bin : repeated {u32 nbytes, bytes} (templated strings; tokenized with add_special=false, parse_special=true,
++//          exactly as te_dump_gemma3_x86 does)
++// out.bin: repeated {u32 n, i32 ids[n], n x {u32 len, bytes} piece}
++#include "llama.h"
++#include <cstdio>
++#include <cstdint>
++#include <string>
++#include <vector>
++static bool rd(FILE* f, void* p, size_t n) { return fread(p, 1, n, f) == n; }
++int main(int argc, char** argv) {
++    if (argc < 4) { fprintf(stderr, "usage: poly_tok model.gguf in.bin out.bin\n"); return 1; }
++    llama_backend_init();
++    auto mp = llama_model_default_params(); mp.vocab_only = true; mp.n_gpu_layers = 0;
++    llama_model* m = llama_model_load_from_file(argv[1], mp);
++    if (!m) { fprintf(stderr, "load fail\n"); return 1; }
++    const llama_vocab* v = llama_model_get_vocab(m);
++    FILE* fi = fopen(argv[2], "rb"); FILE* fo = fopen(argv[3], "wb");
++    if (!fi || !fo) { fprintf(stderr, "open fail\n"); return 1; }
++    uint32_t nb; int k = 0;
++    while (rd(fi, &nb, 4)) {
++        std::string s(nb, 0);
++        if (nb && !rd(fi, &s[0], nb)) { fprintf(stderr, "short input\n"); return 2; }
++        std::vector<llama_token> ids(nb + 16);
++        int n = llama_tokenize(v, s.c_str(), (int32_t) nb, ids.data(), (int32_t) ids.size(), false, true);
++        if (n < 0) { fprintf(stderr, "tokenize fail\n"); return 2; }
++        ids.resize(n);
++        uint32_t un = n; fwrite(&un, 4, 1, fo); fwrite(ids.data(), 4, n, fo);
++        for (int t = 0; t < n; t++) {
++            char buf[256]; int L = llama_token_to_piece(v, ids[t], buf, sizeof buf, 0, true); if (L < 0) L = 0;
++            uint32_t uL = L; fwrite(&uL, 4, 1, fo); fwrite(buf, 1, L, fo);
++        }
++        k++;
++    }
++    fclose(fo); fprintf(stderr, "poly_tok: %d strings\n", k);
++    llama_model_free(m); return 0;
++}
+-- 
+2.53.0
+

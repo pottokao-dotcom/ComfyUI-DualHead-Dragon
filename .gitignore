@@ -7,3 +7,8 @@ __pycache__/
 build/
 dh_llama/lib/
 bench_out/
+tools/poly_serve/poly_hidden_dump_serve
+# tools/poly_serve/install_polystrata.sh: default PolyStrata checkout and the environment file it writes
+tools/poly_serve/PolyStrata/
+tools/poly_serve/PolyStrata.partial/
+tools/poly_serve/polystrata.env.sh
