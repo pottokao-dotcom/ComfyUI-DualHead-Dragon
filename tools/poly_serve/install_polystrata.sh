@@ -324,5 +324,7 @@ PolyStrata is ready. These lines were written to:
 $(grep '^export' "$ENV_OUT")
 
 Still needed: the text model GGUF (node input model_path, or POLY_GGUF) and the other model files
-(see docs/MEDGEMMA2.md, "Quick install").
+(see docs/MEDGEMMA2.md, "Quick install"). The node folder must be ComfyUI/custom_nodes/ComfyUI-DualHead-Dragon.
+Nothing else to build for the MedGemma 2 nodes (DualHeadStrataEncode, DHDMedModelPatch); 'python build.py'
+(after 'git submodule update --init vendor/llama.cpp') is only for the other Dual-Head Dragon nodes.
 MSG

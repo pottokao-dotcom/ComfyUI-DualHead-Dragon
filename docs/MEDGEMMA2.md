@@ -6,7 +6,26 @@
 
 ## Quick install
 
-1. **Build the text-encoder tools (one command, about 5 minutes):**
+Total time: about 5 minutes of building, plus downloading about 24 GB of model files (17.0 GB GGUF, about 6.5 GB
+DiT, plus the projection and the VAE), plus the first image (see step 3). Nothing else needs to be compiled for this path.
+
+0. **Put the node into ComfyUI's `custom_nodes/` folder** (the folder name must stay `ComfyUI-DualHead-Dragon`):
+
+   ```
+   cd ComfyUI/custom_nodes
+   git clone -b med-v091 https://github.com/pottokao-dotcom/ComfyUI-DualHead-Dragon
+   cd ComfyUI-DualHead-Dragon
+   ```
+
+   For this MedGemma 2 path you do **not** need `--recursive`, the `vendor/llama.cpp` submodule or `python build.py`.
+   Those build the embedded llama.cpp that only the other Dual-Head Dragon nodes use (`DualHeadDragonLoader`, and
+   `TextEncodeQwenImage21DualHead` / `DualHeadRewrite`, which need its CLIP). Without it ComfyUI prints one warning
+   (`DualHeadDragonLoader is unavailable ...; DualHeadStrataEncode and DHDMedModelPatch work without it ...`) and the
+   MedGemma 2 nodes load normally. To enable the other nodes later, run in this folder
+   `git submodule update --init vendor/llama.cpp` and then `python build.py` with ComfyUI's Python (needs `nvcc` on
+   `PATH`; about 6.5 minutes and 0.5 GB on the test machine; see `README.md`).
+
+1. **Build the text-encoder tools (one command, about 5 minutes), from the node folder:**
 
    ```
    bash tools/poly_serve/install_polystrata.sh
@@ -24,21 +43,29 @@
 
    | file | folder |
    |---|---|
-   | `medgemma-2-26B-A4B-it-UD-Q4_K_XL.gguf` (text model, 17.0 GB; obtain it under Google's MedGemma terms) | `models/text_encoders/` |
+   | `medgemma-2-26B-A4B-it-UD-Q4_K_XL.gguf` (text model, 17.0 GB) from [`unsloth/medgemma-2-26B-A4B-it-GGUF`](https://huggingface.co/unsloth/medgemma-2-26B-A4B-it-GGUF); use of MedGemma is governed by Google's [Health AI Developer Foundations (HAI-DEF) terms](https://developers.google.com/health-ai-developer-foundations/terms) | `models/text_encoders/` |
    | `medgemma2_proccoral_fullmed_v2.pt` (projection / entry layer, from [DHD-MedImage](https://huggingface.co/pottokao/DHD-MedImage)) | `models/text_encoders/` |
-   | `dhd_med_v091_8step_mxfp8.safetensors` (8-step DiT, mxfp8, from [DHD-MedImage](https://huggingface.co/pottokao/DHD-MedImage)) | `models/diffusion_models/` |
-
-   plus the standard Z-Image / FLUX VAE `ae.safetensors` in `models/vae/`.
+   | `dhd_med_v091_8step_mxfp8.safetensors` (8-step DiT, mxfp8, 6.5 GB, from [DHD-MedImage](https://huggingface.co/pottokao/DHD-MedImage)) | `models/diffusion_models/` |
+   | `ae.safetensors` (standard Z-Image / FLUX VAE) from [`Comfy-Org/Z-Image-Turbo`](https://huggingface.co/Comfy-Org/Z-Image-Turbo), file `split_files/vae/ae.safetensors` | `models/vae/` |
 
 3. **Start ComfyUI and load the workflow** [`workflows/medgemma2/dhd_med_v091_8step_16gb.json`](../workflows/medgemma2/dhd_med_v091_8step_16gb.json)
    (the same file is in the [release](https://github.com/pottokao-dotcom/DHD-MedImage)'s `workflows/` folder; notes in [`workflows/medgemma2/USAGE.md`](../workflows/medgemma2/USAGE.md)).
    The node's `model_path` input names the GGUF, so no environment variable is needed.
+
+   **The first image is slow; it is loading, not hung.** The first run starts the 26B engine and reads about 17 GB
+   (GGUF) plus about 6.5 GB (DiT). Only when the model files are on a fast local disk and already in the system file
+   cache does the first image take about 8–12 s; from a slow disk, USB drive or network share it can take several
+   minutes (measured: 170 s and 335 s from a network-mounted hard disk). From the second image on it is about 2.5–2.8 s
+   on an RTX 5070 Ti 16 GB.
 
 ### Prerequisites (versions verified on the test machine)
 
 | what | needed | verified with | how to get it |
 |---|---|---|---|
 | OS | Linux (x86-64) | Ubuntu 26.04 LTS, kernel 7.0 | Windows: WSL2 (untested) |
+| ComfyUI | a version with `comfy_kitchen` mxfp8 support (the DiT file is mxfp8) and `comfy.text_encoders.qwen_image21`; older versions are untested | 0.41.0 | update ComfyUI |
+| system RAM | about 20 GB used while generating (10.4 GB of it pinned memory for the experts outside VRAM); 32 GB is the minimum (untested), 64 GB recommended | 93 GB machine | |
+| GPU VRAM | 16 GB with the tested settings | RTX 5070 Ti 16 GB (peak 15.3 GB) | lower `gpu_experts` on less VRAM (untested) |
 | git | any recent | 2.53.0 | `sudo apt install git` |
 | CMake | >= 3.24 | 4.4.3 | `pip install --user cmake ninja` or distro package |
 | Ninja | required (the serve build reads `build.ninja`; make is not enough) | 1.13.2 | `pip install --user ninja` or `sudo apt install ninja-build` |
@@ -54,7 +81,8 @@ Measured on the test machine (12 CPU threads, `--jobs 6`): first install 4 min 4
 
 **Tested on:** one machine, one GPU model (NVIDIA GeForce RTX 5070 Ti 16 GB, sm_120), Ubuntu 26.04 Linux, CUDA 13.0,
 GCC 15.2. Other operating systems, CUDA versions, compilers and GPU architectures have not been tested. The
-installer's test did not run the model; the model itself was run with a hand-built tree of the same source and options.
+end-to-end check (fresh clone of this branch, installer, no `build.py`, ComfyUI 0.41.0, the API workflow) gave images
+pixel-identical to an earlier ComfyUI run of the same release.
 
 ### Troubleshooting (messages printed by `install_polystrata.sh`)
 
@@ -91,7 +119,8 @@ This path encodes the prompt with a 26B MoE text model (MedGemma 2 26B / Gemma 4
 [PolyStrata](https://github.com/VecSzn/PolyStrata), projects the tapped hidden states with the Dual-Head
 projection (`W_out`), and feeds them to the Z-Image DiT. Nodes:
 
-- **DualHeadStrataEncode**: engine `polystrata_gemma4`, `model_path` (absolute path or a file name in
+- **DualHeadStrataEncode**: engine `polystrata_gemma4` (the only engine this release supports; the other choices,
+  `polystrata_qwen4` and `strata_nvfp4`, need external scripts that are not part of this public release), `model_path` (absolute path or a file name in
   `models/text_encoders`), `projection_path` (absolute path or a file name in `models/diffusion_models`, `unet`,
   `checkpoints` or `text_encoders`), `layers` `2,23`, `gpu_experts`, `max_context`, `mode` (`resident` / `oneshot`),
   `vram_reserve_mib`.

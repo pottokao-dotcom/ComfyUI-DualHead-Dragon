@@ -13,8 +13,8 @@ import sys
 LIB_DIR = os.environ.get("DH_LLAMA_LIB_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
 
 if not glob.glob(os.path.join(LIB_DIR, "*llama*")):
-    raise ImportError("embedded llama.cpp is not built yet: run `python build.py` in the ComfyUI-DualHeadDragon folder "
-                      "(expected libraries in %s)" % LIB_DIR)
+    raise ImportError("embedded llama.cpp is not built yet: run `git submodule update --init vendor/llama.cpp` and then "
+                      "`python build.py` in the ComfyUI-DualHead-Dragon folder (expected libraries in %s)" % LIB_DIR)
 
 if sys.platform.startswith("linux"):
     # load our ggml first, by path, so libllama/libmtmd resolve their dependencies to these copies

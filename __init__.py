@@ -34,7 +34,17 @@ from comfy_extras.nodes_qwen import TextEncodeQwenImage21
 
 from . import dh_strata, pe_core, products
 from . import products_builtin  # noqa: F401  (registers lumina2 / flux2 / ideogram4 / boogu / joyimage)
-from .dh_backend import get_backend
+try:
+    from .dh_backend import get_backend
+    _LLAMA_MISSING = None
+except ImportError as _e:  # embedded llama.cpp not built: the PolyStrata / MedGemma nodes do not need it
+    get_backend = None
+    _LLAMA_MISSING = (
+        "Dual-Head Dragon: DualHeadDragonLoader is unavailable (TextEncodeQwenImage21DualHead / DualHeadRewrite need "
+        "its CLIP); DualHeadStrataEncode and DHDMedModelPatch work without it. To enable it, in the "
+        "ComfyUI-DualHead-Dragon folder run `git submodule update --init vendor/llama.cpp`, then `python build.py` "
+        "with ComfyUI's Python. Cause: %s" % _e)
+    logging.warning(_LLAMA_MISSING)
 from . import dh_comfy
 
 for _folder in ("text_encoders", "loras"):  # comfy's default extension list has no .gguf (same fix as ComfyUI-GGUF)
@@ -189,6 +199,8 @@ class DualHeadDragonLoader(io.ComfyNode):
     @classmethod
     def execute(cls, gguf, mmproj, n_ctx=32768, type="auto", encode_lora="none", encode_lora_strength=1.0,
                 n_ubatch=1024, vram_mode="auto") -> io.NodeOutput:
+        if get_backend is None:
+            raise RuntimeError(_LLAMA_MISSING)
         gpath = folder_paths.get_full_path_or_raise("text_encoders", gguf)
         mpath = None if mmproj == "none" else folder_paths.get_full_path_or_raise("text_encoders", mmproj)
         prod = products.resolve(type, gpath)
